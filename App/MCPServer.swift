@@ -369,9 +369,10 @@ final class MCPServer {
       let requestID = try optString(args, "request_id")
       let project = try optString(args, "project")
       let attachments = try optStringArray(args, "attachments")
+      let tool = try optString(args, "tool")
       let req = try client.plan(
         prompt: prompt, mode: mode, model: model, thinking: thinking, folder: folder,
-        timeout: timeout, project: project, attachments: attachments)
+        timeout: timeout, project: project, attachments: attachments, tool: tool)
       return try client.enqueue(request: req, requestID: requestID)
 
     case "followup":
@@ -380,9 +381,10 @@ final class MCPServer {
       let timeout = try optInt(args, "timeout", default: 600)
       let requestID = try optString(args, "request_id")
       let attachments = try optStringArray(args, "attachments")
+      let tool = try optString(args, "tool")
       return try client.followup(
         jobID: jobID, prompt: prompt, timeout: timeout, requestID: requestID,
-        attachments: attachments)
+        attachments: attachments, tool: tool)
 
     case "status":
       let jobID = try reqString(args, "job_id")
@@ -466,6 +468,15 @@ final class MCPServer {
       + "max 10, each ≤ 100 MB). Works in chat mode, including accounts without Gemini Tasks.",
   ]
 
+  static let composerToolSchema: [String: Any] = [
+    "type": "string",
+    "enum": ["remote_browser", "canvas", "guided_learning"],
+    "description":
+      "Optional Gemini composer tool for this turn (chat mode). remote_browser lets Gemini browse "
+      + "the web in a cloud browser (no model picker; may stop to ask the user to take control); "
+      + "canvas opens a document/code canvas; guided_learning tutors step by step.",
+  ]
+
   static let toolDefinitions: [[String: Any]] = [
     [
       "name": "health_check",
@@ -513,6 +524,7 @@ final class MCPServer {
           "request_id": ["type": "string"],
           "project": ["type": "string"],
           "attachments": attachmentsSchema,
+          "tool": composerToolSchema,
         ],
         "required": ["prompt"],
       ],
@@ -535,6 +547,7 @@ final class MCPServer {
           "timeout": ["type": "integer", "default": 600],
           "request_id": ["type": "string"],
           "attachments": attachmentsSchema,
+          "tool": composerToolSchema,
         ],
         "required": ["job_id", "prompt"],
       ],

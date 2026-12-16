@@ -24,6 +24,20 @@ final class GeminiWorkerTests: XCTestCase {
     XCTAssertFalse(looksLikeFileList("Send (return)"))
   }
 
+  func testResolveToolNormalizesAndRejects() throws {
+    XCTAssertNil(try WorkerClient.resolveTool(nil))
+    XCTAssertNil(try WorkerClient.resolveTool("  "))
+    XCTAssertEqual(try WorkerClient.resolveTool("Remote browser"), "remote_browser")
+    XCTAssertEqual(try WorkerClient.resolveTool("guided-learning"), "guided_learning")
+    XCTAssertThrowsError(try WorkerClient.resolveTool("deep_research"))
+    XCTAssertThrowsError(try WorkerClient.resolveTool("canvas", mode: "task"))
+  }
+
+  func testModelLimitLabel() {
+    XCTAssertTrue(isModelLimitLabel("Code & complex work, Limit resets December 16 at 4:23 AM"))
+    XCTAssertFalse(isModelLimitLabel("Code & complex work, 4 Carbon"))
+  }
+
   func testResolveAttachmentsValidatesAndCanonicalizes() throws {
     let dir = try makeTempDir("attach")
     let a = dir.appendingPathComponent("a.txt")

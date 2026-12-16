@@ -375,10 +375,12 @@ struct WorkerClient {
     folder: String? = nil,
     timeout: Int = 600,
     project: String? = nil,
-    attachments: [String]? = nil
+    attachments: [String]? = nil,
+    tool: String? = nil
   ) throws -> [String: Any] {
     let message = try validatePrompt(prompt, timeout: timeout)
     let resolvedAttachments = try Self.resolveAttachments(attachments)
+    let resolvedTool = try Self.resolveTool(tool, mode: mode)
     guard mode == "chat" || mode == "task" else {
       throw Problem("Choose chat or task.")
     }
@@ -442,7 +444,23 @@ struct WorkerClient {
     if !resolvedAttachments.isEmpty {
       req["attachments"] = resolvedAttachments
     }
+    if let resolvedTool { req["tool"] = resolvedTool }
     return req
+  }
+
+  static let validTools = ["remote_browser", "canvas", "guided_learning"]
+
+  static func resolveTool(_ tool: String?, mode: String = "chat") throws -> String? {
+    guard let raw = tool?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return nil
+    }
+    let slug = raw.lowercased().replacingOccurrences(of: "-", with: "_")
+      .replacingOccurrences(of: " ", with: "_")
+    guard validTools.contains(slug) else {
+      throw Problem("Choose tool: \(validTools.joined(separator: ", ")).")
+    }
+    guard mode == "chat" else { throw Problem("Tools are chat-mode only.") }
+    return slug
   }
 
   static let maxAttachments = 10
@@ -730,6 +748,7 @@ struct WorkerClient {
       "project": req["project"] ?? NSNull(),
       "elapsed_s": max(0, Int(endTS - row.created)),
     ]
+    if let tool = req["tool"] as? String { out["tool"] = tool }
     if let files = req["attachments"] as? [String], !files.isEmpty {
       out["attachments"] = files
     }
@@ -930,6 +949,7 @@ struct WorkerClient {
       merged["previous"] = old["prompt"] ?? ""
       // Attachments belong to a single turn: never inherit the parent's files.
       merged["attachments"] = req["attachments"]
+      merged["tool"] = req["tool"]
       req = merged
     }
 
@@ -975,7 +995,7 @@ struct WorkerClient {
 
   func followup(
     jobID: String, prompt: String, timeout: Int = 600, requestID: String? = nil,
-    attachments: [String]? = nil
+    attachments: [String]? = nil, tool: String? = nil
   ) throws
     -> [String: Any]
   {
@@ -983,6 +1003,7 @@ struct WorkerClient {
     var request: [String: Any] = ["prompt": msg.prompt, "timeout": msg.timeout]
     let resolved = try Self.resolveAttachments(attachments)
     if !resolved.isEmpty { request["attachments"] = resolved }
+    if let t = try Self.resolveTool(tool) { request["tool"] = t }
     return try enqueue(request: request, parent: jobID, requestID: requestID)
   }
 
@@ -2110,12 +2131,14 @@ func runWorkerCLI(_ args: [String]) throws -> Int32 {
     var timeout = 600
     var requestID: String?
     var attachments: [String] = []
+    var tool: String?
     var i = 0
     while i < rest.count {
       let a = rest[i]
       switch a {
       case "--prompt": promptArg = try nextValue(&i, a)
       case "--attach": attachments.append(try nextValue(&i, a))
+      case "--tool": tool = try nextValue(&i, a)
       case "--mode": mode = try nextValue(&i, a)
       case "--model": model = try nextValue(&i, a)
       case "--thinking": thinking = try nextValue(&i, a)
@@ -2133,7 +2156,7 @@ func runWorkerCLI(_ args: [String]) throws -> Int32 {
     let text = readStdinIfNeeded(promptArg)
     let req = try client.plan(
       prompt: text, mode: mode, model: model, thinking: thinking, folder: folder, timeout: timeout,
-      project: project, attachments: attachments)
+      project: project, attachments: attachments, tool: tool)
     try printResult(try client.enqueue(request: req, requestID: requestID))
     return 0
   case "followup":
@@ -2142,12 +2165,14 @@ func runWorkerCLI(_ args: [String]) throws -> Int32 {
     var timeout = 600
     var requestID: String?
     var attachments: [String] = []
+    var tool: String?
     var i = 0
     while i < rest.count {
       let a = rest[i]
       switch a {
       case "--prompt": promptArg = try nextValue(&i, a)
       case "--attach": attachments.append(try nextValue(&i, a))
+      case "--tool": tool = try nextValue(&i, a)
       case "--request-id": requestID = try nextValue(&i, a)
       case "--timeout":
         guard let v = Int(try nextValue(&i, a)) else { throw Problem("Invalid --timeout") }
@@ -2163,7 +2188,7 @@ func runWorkerCLI(_ args: [String]) throws -> Int32 {
     try printResult(
       try client.followup(
         jobID: jobID, prompt: text, timeout: timeout, requestID: requestID,
-        attachments: attachments))
+        attachments: attachments, tool: tool))
     return 0
   default:
     return 64

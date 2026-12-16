@@ -293,7 +293,7 @@ bash scripts/install-app.sh
 | 工具 | 作用 |
 | --- | --- |
 | `health_check` | 查看 Worker 状态、运行/排队数、并发上限、队列预览（含 `wait_reason` / `idle_s`）与最近额度摘要 |
-| `submit` | 提交 `chat` 或 `task` 任务，支持 `model`（含 `custom_models`）、`thinking`、`project`、`timeout`（无进展超时，默认 600s）、`request_id` 去重，以及 `attachments`（本地文件上传，最多 10 个、单个 ≤100 MB，chat/task 均可） |
+| `submit` | 提交 `chat` 或 `task` 任务，支持 `model`（含 `custom_models`）、`thinking`、`project`、`timeout`（无进展超时，默认 600s）、`request_id` 去重，`attachments`（本地文件上传，最多 10 个、单个 ≤100 MB，chat/task 均可），以及 `tool`（`remote_browser` / `canvas` / `guided_learning`，chat 模式） |
 | `followup` | 在已完成任务的同一 Gemini 会话内继续追问，继承原模型与目录上下文，返回新 `job_id`；可带本轮专属 `attachments`（不继承上一轮附件） |
 | `status` | 轻量查询任务状态，不拉取正文；运行中返回 `idle_s`，排队中返回 `wait_reason` / `blocked_by_job_id` |
 | `result_by_id` | 回收结果（可等待 `0`–`45` 秒，支持 `notifications/cancelled` 立即取消）；遇到 UI 阻塞 2 秒内快速短路返回 `blocked_reason` |
@@ -318,6 +318,7 @@ WORKER="/Applications/Gemini Worker.app/Contents/MacOS/GeminiWorker"
 "$WORKER" result <JOB_ID> --wait 30
 "$WORKER" watch <JOB_ID_1> [JOB_ID_2 ...]       # 零 Token 本地事件守望，任一完成或阻塞立即输出 JSON 退出
 "$WORKER" followup <JOB_ID> --prompt '把结论压缩成 3 条检查项'
+"$WORKER" submit --mode chat --tool remote_browser --prompt '打开 https://example.com 并总结页面'
 "$WORKER" submit --mode chat --attach ~/Desktop/spec.pdf --attach ~/Desktop/main.cpp --prompt '对照规格书审阅这份代码'
 "$WORKER" recover <JOB_ID>                      # 只读补取；加 --current-only 要求先手动选中会话
 "$WORKER" cancel <JOB_ID>

@@ -74,6 +74,7 @@ struct Request: Decodable {
   var timeout: Int?
   var cancelFile: String?
   var attachments: [String]?
+  var tool: String?
 }
 func checkAX() throws -> AX {
   try require(AXIsProcessTrusted(), "accessibility_required")
@@ -477,7 +478,7 @@ struct Screen {
         && (button("send_button") == nil || !attachedFileNames(self).isEmpty),
       "busy_or_draft")
     try require(
-      !controls.contains { $0.role == "AXMenu" } && selector?.children.isEmpty == true,
+      !controls.contains { $0.role == "AXMenu" } && (selector?.children.isEmpty ?? true),
       "menu_or_dialog_open")
   }
   var rows: [AX] {
@@ -573,6 +574,10 @@ func selectModel(_ s: Screen, _ model: String, _ level: String?, extraModels: [S
         || $0.label.lowercased().contains(wanted)
     }) else {
       options.first { $0.selected }?.press()
+      // A model whose quota is exhausted is shown disabled with "Limit resets …" instead of its name.
+      if options.contains(where: { isModelLimitLabel($0.label) }) {
+        throw Problem("model_limit_reached")
+      }
       throw Problem("model_unavailable")
     }
     option.press()
@@ -612,6 +617,111 @@ func selectModel(_ s: Screen, _ model: String, _ level: String?, extraModels: [S
     }
   }
 }
+func isModelLimitLabel(_ label: String) -> Bool {
+  let lower = label.lowercased()
+  return lower.contains("limit resets") || label.contains("额度") && label.contains("重置")
+    || label.contains("上限")
+}
+
+// MARK: - Composer tools (Attach menu: Remote browser, Canvas, Guided learning)
+//
+// A selected tool shows as a chip: a "Remove tool" button followed by a static text with its name.
+// Remote browser replaces the model picker, so model checks are skipped while it is selected.
+
+let geminiToolMenuPaths: [String: [String]] = [
+  "remote_browser": ["Remote browser"],
+  "canvas": ["Canvas"],
+  "guided_learning": ["More tools", "Guided learning"],
+]
+
+func isRemoveToolLabel(_ label: String) -> Bool {
+  ["Remove tool", "移除工具", "删除工具"].contains(label)
+}
+
+func toolChipName(_ s: Screen) -> String? {
+  let cs = s.controls
+  guard let i = cs.firstIndex(where: { $0.role == "AXButton" && isRemoveToolLabel($0.label) })
+  else { return nil }
+  guard let chip = cs[(i + 1)...].first(where: { $0.role == "AXStaticText" }) else { return "" }
+  let help = (ax(chip, "AXHelp") as? String) ?? ""
+  return chip.text.isEmpty ? help : chip.text
+}
+
+func attachMenuButton(_ s: Screen) -> AX? {
+  s.controls.first {
+    $0.role == "AXButton"
+      && (["Attach", "添加", "附加"].contains($0.label)
+        || ((ax($0, "AXHelp") as? String) ?? "").contains("⌘U"))
+  }
+}
+
+func openMenus(_ app: AX) -> [AX] {
+  guard let live = try? Screen(app) else { return [] }
+  return live.controls.filter { $0.role == "AXMenu" }
+}
+
+func selectTool(_ app: AX, _ slug: String) throws {
+  let path = try need(geminiToolMenuPaths[slug], "tool_unknown")
+  let live = try Screen(app)
+  try live.idle()
+  try require(toolChipName(live) == nil, "existing_tool")
+  let btn = try need(attachMenuButton(live), "attach_button_missing")
+  btn.press(0.35)
+  var menu: AX = try until(3, "tool_menu_missing") { openMenus(app).first }
+  for (index, title) in path.enumerated() {
+    let item: AX? = try? until(2, "tool_unavailable") { () -> AX? in
+      for m in openMenus(app) + [menu] {
+        if let hit = m.walk(8, limit: 600).first(where: {
+          $0.role == "AXMenuItem" && $0.label.caseInsensitiveCompare(title) == .orderedSame
+        }) { return hit }
+      }
+      return nil
+    }
+    guard let item else {
+      AXUIElementPerformAction(menu, "AXCancel" as CFString)
+      throw Problem("tool_unavailable")
+    }
+    item.press(0.35)
+    if index < path.count - 1 { menu = openMenus(app).last ?? menu }
+  }
+  let _: Bool = try until(4, "tool_not_applied") { () -> Bool? in
+    guard let s = try? Screen(app), toolChipName(s) != nil, openMenus(app).isEmpty else {
+      return nil
+    }
+    return true
+  }
+}
+
+func removeToolChip(_ app: AX) {
+  guard let s = try? Screen(app),
+    let remove = s.controls.first(where: { $0.role == "AXButton" && isRemoveToolLabel($0.label) })
+  else { return }
+  remove.press(0.35)
+  _ = try? until(3, "tool_remove_failed") { () -> Bool? in
+    guard let cur = try? Screen(app), toolChipName(cur) == nil else { return nil }
+    return true
+  }
+}
+
+/// When the user closed Gemini's main window, reopen it through File → Open App (no activation).
+@discardableResult
+func reopenMainWindowIfClosed(_ app: AX) -> Bool {
+  guard geminiMainWindows(app).isEmpty,
+    let bar = ax(app, "AXMenuBar").map({ $0 as! AX })
+  else { return false }
+  for top in bar.children {
+    for item in top.walk(3, limit: 120) where item.role == "AXMenuItem" {
+      if ["Open App", "打开应用", "打開應用程式"].contains(ax(item, "AXTitle") as? String ?? "") {
+        item.press()
+        return (try? until(4, "window_not_reopened") { () -> Bool? in
+          geminiMainWindows(app).isEmpty ? nil : true
+        }) ?? false
+      }
+    }
+  }
+  return false
+}
+
 func folderButton(_ s: Screen) -> AX? {
   s.controls.first {
     $0.role == "AXButton"
@@ -1164,6 +1274,9 @@ func dispatchTurn(
 {
   let prompt = try need(r.prompt, "prompt_required")
   try require(canDrive(app), "user_interacting")
+  // A selected tool chip must not outlive a turn that was not sent.
+  var toolPending = false
+  defer { if toolPending { removeToolChip(app) } }
   let readyStart = try ensureIdleScreen(
     app, start, leavingRunning: leavingRunning, recentWorkerPrompts: recentWorkerPrompts)
   let mode = try need(r.mode, "mode_required")
@@ -1189,13 +1302,20 @@ func dispatchTurn(
     }
     s = try ensureIdleScreen(app, s, recentWorkerPrompts: recentWorkerPrompts)
     try require(!containsSelection(s), "existing_attachment")
-    try selectModel(s, model, r.thinking, extraModels: extraModels)
+    try require(toolChipName(s) == nil, "existing_tool")
+    if s.selector != nil || r.tool == nil {
+      try selectModel(s, model, r.thinking, extraModels: extraModels)
+    }
     if let folder = r.folder {
       let live = try Screen(app)
       try require(
         live.current == dest && live.mode == mode && !containsSelection(live), "context_changed")
       try live.idle()
       try attach(app, live, folder)
+    }
+    if let tool = r.tool {
+      toolPending = true
+      try selectTool(app, tool)
     }
     try attachTurnFiles(app, r)
   } else {
@@ -1209,14 +1329,23 @@ func dispatchTurn(
       $0.walk(6).contains(where: isUserPromptNode)
     }
     try require(last.map { matchesPrompt($0.walk(6), p) } == true, "conversation_modified")
+    if let tool = r.tool {
+      toolPending = true
+      try selectTool(app, tool)
+    }
     try attachTurnFiles(app, r)
   }
   func validate(_ screen: Screen) throws {
     try require(screen.current == dest && (dest != "new" || screen.mode == mode), "context_changed")
-    let currentLabel = screen.selector?.label ?? ""
-    let currentModel = modelName(currentLabel, extraModels: extraModels)
-    try require(
-      currentModel == model || currentLabel.lowercased().contains(model), "model_changed")
+    if r.tool == nil || screen.selector != nil {
+      let currentLabel = screen.selector?.label ?? ""
+      let currentModel = modelName(currentLabel, extraModels: extraModels)
+      // Followups keep whatever the conversation uses when a tool changed the picker.
+      try require(
+        currentModel == model || currentLabel.lowercased().contains(model)
+          || (r.tool != nil && dest != "new"), "model_changed")
+    }
+    try require((toolChipName(screen) != nil) == (r.tool != nil), "tool_changed")
     let files = r.attachments ?? []
     if let f = r.folder {
       try require(hasFolder(screen, f), "folder_changed")
@@ -1271,6 +1400,7 @@ func dispatchTurn(
   try require(canDrive(app), "user_interacting")
   try sending()
   didPressSend = true
+  toolPending = false
   send.press()
   nap(0.35)
   let active: Screen = try until(16, "send_unconfirmed_do_not_resend") {
@@ -1398,6 +1528,7 @@ func clearExactWorkerDraft(
 
 /// Removes every attachment chip (folder or files) from the composer, one at a time.
 func removeAllSelections(_ app: AX, limit: Int = 12) {
+  removeToolChip(app)
   removeFileChips(app)
   for _ in 0..<limit {
     guard let cur = try? Screen(app), containsSelection(cur),
@@ -1505,6 +1636,11 @@ func clearComposer(_ app: AX) throws -> ClearReport {
       return afterCount < beforeCount ? live : nil
     }
     report.removedAttachments += 1
+  }
+  if toolChipName(s) != nil {
+    removeToolChip(app)
+    report.removedAttachments += 1
+    s = try Screen(app)
   }
   let fileChips = attachedFileNames(s).count
   if fileChips > 0 {

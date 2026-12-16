@@ -354,6 +354,7 @@ final class DesktopQueue {
           jobs, app, maint, active: active, waiting: waiting, paused: paused, limit: limit,
           extraModels: extraModels)
       }
+      if !active.isEmpty || !waiting.isEmpty { reopenMainWindowIfClosed(app) }
       let screen = try Screen(app)
       info["model"] = modelName(screen.selector?.label ?? "", extraModels: extraModels) ?? "unknown"
       info["mode"] = screen.mode ?? "conversation"

@@ -8,6 +8,10 @@ All notable changes to **Gemini Worker MCP** are documented in this file.
 
 - `submit` / `followup` accept `attachments` (MCP) and `--attach FILE` (CLI): local files are uploaded to Gemini as chips by pasting file URLs into the composer. Gemini only accepts paste while active, so the worker activates it for under a second and restores the previous app, pointer and pasteboard. Files are per-turn (followups never inherit them); leftover chips block dispatch as `existing_attachment`, failures clean up via hover-revealed "Remove attachment", and `clear_blocker` removes file chips too.
 
+- `tool` (MCP) / `--tool` (CLI): pick a composer tool from Gemini's Attach menu for the turn — `remote_browser` (cloud browser agent; it has no model picker, so model checks are skipped), `canvas` (only the chat reply is returned, not the canvas body) and `guided_learning`. Tool chips are verified before send and removed if the turn is not sent or on `clear_blocker`.
+- A model whose quota is exhausted ("Limit resets …" in the picker) fails fast with `model_limit_reached` instead of `model_unavailable`.
+- When jobs are queued and Gemini's main window was closed, the worker reopens it via File → Open App.
+
 ### Fixed
 
 - Chat-only composers (e.g. Google Workspace accounts without Gemini Tasks) no longer fail with `mode_not_available`.
