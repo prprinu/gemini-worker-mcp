@@ -374,9 +374,11 @@ struct WorkerClient {
     thinking: String? = nil,
     folder: String? = nil,
     timeout: Int = 600,
-    project: String? = nil
+    project: String? = nil,
+    attachments: [String]? = nil
   ) throws -> [String: Any] {
     let message = try validatePrompt(prompt, timeout: timeout)
+    let resolvedAttachments = try Self.resolveAttachments(attachments)
     guard mode == "chat" || mode == "task" else {
       throw Problem("Choose chat or task.")
     }
@@ -437,7 +439,43 @@ struct WorkerClient {
     if let proj = resolvedProject {
       req["project"] = proj
     }
+    if !resolvedAttachments.isEmpty {
+      req["attachments"] = resolvedAttachments
+    }
     return req
+  }
+
+  static let maxAttachments = 10
+  static let maxAttachmentBytes: Int64 = 100 * 1024 * 1024
+
+  /// Validates and canonicalizes local files to upload with a turn.
+  static func resolveAttachments(_ paths: [String]?) throws -> [String] {
+    guard let paths, !paths.isEmpty else { return [] }
+    guard paths.count <= maxAttachments else {
+      throw Problem("Attach at most \(maxAttachments) files per turn.")
+    }
+    var out: [String] = []
+    for raw in paths {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      let expanded = (trimmed as NSString).expandingTildeInPath
+      guard expanded.hasPrefix("/") else {
+        throw Problem("Attachment paths must be absolute or start with ~/: \(raw)")
+      }
+      let url = URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath()
+      let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+      guard values?.isRegularFile == true else {
+        throw Problem("Attachment is not a regular file: \(raw)")
+      }
+      guard FileManager.default.isReadableFile(atPath: url.path) else {
+        throw Problem("Attachment is not readable: \(raw)")
+      }
+      if let size = values?.fileSize, Int64(size) > maxAttachmentBytes {
+        throw Problem("Attachment exceeds 100 MB: \(raw)")
+      }
+      guard !out.contains(url.path) else { continue }
+      out.append(url.path)
+    }
+    return out
   }
 
   // MARK: - Queue Telemetry & Preview
@@ -692,6 +730,9 @@ struct WorkerClient {
       "project": req["project"] ?? NSNull(),
       "elapsed_s": max(0, Int(endTS - row.created)),
     ]
+    if let files = req["attachments"] as? [String], !files.isEmpty {
+      out["attachments"] = files
+    }
     if let parent = row.parent, !parent.isEmpty { out["parent"] = parent }
     if let conv = row.conversation, !conv.isEmpty { out["conversation"] = conv }
     if let err = row.error, !err.isEmpty { out["error"] = err }
@@ -887,6 +928,8 @@ struct WorkerClient {
       merged["timeout"] = newTimeout
       merged["conversation"] = conv
       merged["previous"] = old["prompt"] ?? ""
+      // Attachments belong to a single turn: never inherit the parent's files.
+      merged["attachments"] = req["attachments"]
       req = merged
     }
 
@@ -930,12 +973,17 @@ struct WorkerClient {
     return try summarize(try db.getJob(key), includeAnswer: false, db: db)
   }
 
-  func followup(jobID: String, prompt: String, timeout: Int = 600, requestID: String? = nil) throws
+  func followup(
+    jobID: String, prompt: String, timeout: Int = 600, requestID: String? = nil,
+    attachments: [String]? = nil
+  ) throws
     -> [String: Any]
   {
     let msg = try validatePrompt(prompt, timeout: timeout)
-    return try enqueue(
-      request: ["prompt": msg.prompt, "timeout": msg.timeout], parent: jobID, requestID: requestID)
+    var request: [String: Any] = ["prompt": msg.prompt, "timeout": msg.timeout]
+    let resolved = try Self.resolveAttachments(attachments)
+    if !resolved.isEmpty { request["attachments"] = resolved }
+    return try enqueue(request: request, parent: jobID, requestID: requestID)
   }
 
   func result(
@@ -2061,11 +2109,13 @@ func runWorkerCLI(_ args: [String]) throws -> Int32 {
     var project: String?
     var timeout = 600
     var requestID: String?
+    var attachments: [String] = []
     var i = 0
     while i < rest.count {
       let a = rest[i]
       switch a {
       case "--prompt": promptArg = try nextValue(&i, a)
+      case "--attach": attachments.append(try nextValue(&i, a))
       case "--mode": mode = try nextValue(&i, a)
       case "--model": model = try nextValue(&i, a)
       case "--thinking": thinking = try nextValue(&i, a)
@@ -2083,7 +2133,7 @@ func runWorkerCLI(_ args: [String]) throws -> Int32 {
     let text = readStdinIfNeeded(promptArg)
     let req = try client.plan(
       prompt: text, mode: mode, model: model, thinking: thinking, folder: folder, timeout: timeout,
-      project: project)
+      project: project, attachments: attachments)
     try printResult(try client.enqueue(request: req, requestID: requestID))
     return 0
   case "followup":
@@ -2091,11 +2141,13 @@ func runWorkerCLI(_ args: [String]) throws -> Int32 {
     var promptArg: String?
     var timeout = 600
     var requestID: String?
+    var attachments: [String] = []
     var i = 0
     while i < rest.count {
       let a = rest[i]
       switch a {
       case "--prompt": promptArg = try nextValue(&i, a)
+      case "--attach": attachments.append(try nextValue(&i, a))
       case "--request-id": requestID = try nextValue(&i, a)
       case "--timeout":
         guard let v = Int(try nextValue(&i, a)) else { throw Problem("Invalid --timeout") }
@@ -2109,7 +2161,9 @@ func runWorkerCLI(_ args: [String]) throws -> Int32 {
     guard let jobID else { throw Problem("Usage: GeminiWorker followup <job_id> [--prompt TEXT]") }
     let text = readStdinIfNeeded(promptArg)
     try printResult(
-      try client.followup(jobID: jobID, prompt: text, timeout: timeout, requestID: requestID))
+      try client.followup(
+        jobID: jobID, prompt: text, timeout: timeout, requestID: requestID,
+        attachments: attachments))
     return 0
   default:
     return 64

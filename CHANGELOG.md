@@ -2,6 +2,18 @@
 
 All notable changes to **Gemini Worker MCP** are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `submit` / `followup` accept `attachments` (MCP) and `--attach FILE` (CLI): local files are uploaded to Gemini as chips by pasting file URLs into the composer. Gemini only accepts paste while active, so the worker activates it for under a second and restores the previous app, pointer and pasteboard. Files are per-turn (followups never inherit them); leftover chips block dispatch as `existing_attachment`, failures clean up via hover-revealed "Remove attachment", and `clear_blocker` removes file chips too.
+
+### Fixed
+
+- Chat-only composers (e.g. Google Workspace accounts without Gemini Tasks) no longer fail with `mode_not_available`.
+- The model picker popover attached to the composer (sibling of the selector) is found; the thinking submenu is skipped when the selector already shows the requested level.
+- User turns sent with attachments (rendered as a button instead of a heading) are matched for send confirmation, answer extraction and followups.
+
 ## [3.3.0] - 2026-12-16
 
 ### Added

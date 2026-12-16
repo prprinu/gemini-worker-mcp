@@ -13,6 +13,36 @@ final class GeminiWorkerTests: XCTestCase {
     return dir
   }
 
+  // MARK: - File Attachments
+
+  func testLooksLikeFileListRecognizesAttachmentHelp() {
+    XCTAssertTrue(looksLikeFileList("gw-attach-test.txt, gw-attach-test.txt, "))
+    XCTAssertTrue(looksLikeFileList("report.pdf"))
+    XCTAssertTrue(looksLikeFileList("方案.md, main.cpp"))
+    XCTAssertFalse(looksLikeFileList("Shows citation sources"))
+    XCTAssertFalse(looksLikeFileList(""))
+    XCTAssertFalse(looksLikeFileList("Send (return)"))
+  }
+
+  func testResolveAttachmentsValidatesAndCanonicalizes() throws {
+    let dir = try makeTempDir("attach")
+    let a = dir.appendingPathComponent("a.txt")
+    let b = dir.appendingPathComponent("b.md")
+    try "hello".write(to: a, atomically: true, encoding: .utf8)
+    try "# hi".write(to: b, atomically: true, encoding: .utf8)
+    XCTAssertEqual(try WorkerClient.resolveAttachments(nil), [])
+    XCTAssertEqual(try WorkerClient.resolveAttachments([]), [])
+    let resolved = try WorkerClient.resolveAttachments([a.path, b.path, a.path])
+    XCTAssertEqual(resolved.count, 2, "duplicates are dropped")
+    XCTAssertTrue(resolved[0].hasSuffix("/a.txt"))
+    XCTAssertThrowsError(try WorkerClient.resolveAttachments(["relative.txt"]))
+    XCTAssertThrowsError(try WorkerClient.resolveAttachments([dir.path]), "directories rejected")
+    XCTAssertThrowsError(
+      try WorkerClient.resolveAttachments([dir.appendingPathComponent("missing.txt").path]))
+    XCTAssertThrowsError(
+      try WorkerClient.resolveAttachments(Array(repeating: a.path, count: 11)), "max 10 files")
+  }
+
   // MARK: - QueueStore, WAL, Retention & Configurable Expiry
 
   func testQueueStoreBootstrapClaimExpireAndPrune() throws {

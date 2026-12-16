@@ -73,6 +73,7 @@ struct Request: Decodable {
   var previous: String?
   var timeout: Int?
   var cancelFile: String?
+  var attachments: [String]?
 }
 func checkAX() throws -> AX {
   try require(AXIsProcessTrusted(), "accessibility_required")
@@ -472,7 +473,8 @@ struct Screen {
   func idle(leavingRunning: Bool = false) throws {
     try require(ax(box, "AXValue") as? String == "", "draft_present")
     try require(
-      (leavingRunning || button("stop_button") == nil) && button("send_button") == nil,
+      (leavingRunning || button("stop_button") == nil)
+        && (button("send_button") == nil || !attachedFileNames(self).isEmpty),
       "busy_or_draft")
     try require(
       !controls.contains { $0.role == "AXMenu" } && selector?.children.isEmpty == true,
@@ -618,7 +620,8 @@ func folderButton(_ s: Screen) -> AX? {
   }
 }
 func isRemoveSelectionLabel(_ label: String) -> Bool {
-  ["移除", "Remove", "移除此选择", "移除此選擇", "Remove selection", "削除", "제거"].contains(label)
+  ["移除", "Remove", "移除此选择", "移除此選擇", "Remove selection", "削除", "제거", "Remove attachment",
+    "移除附件", "删除附件"].contains(label)
 }
 func containsSelection(_ s: Screen) -> Bool {
   s.controls.contains { isRemoveSelectionLabel($0.label) }
@@ -657,6 +660,180 @@ func attach(_ app: AX, _ s: Screen, _ path: String) throws {
     return true
   }
 }
+// MARK: - File attachments (chat and task)
+//
+// Gemini renders uploaded files as chips in a scroll area above the prompt box (one AXStaticText
+// per file, AXHelp = file name). Each chip only exposes its "Remove attachment" button while the
+// pointer hovers it. Gemini accepts pasted files only while it is the active app, so the worker
+// activates it for well under a second and then restores the previous app, pointer and pasteboard.
+
+func removeSelectionCount(_ s: Screen) -> Int {
+  s.controls.filter { isRemoveSelectionLabel($0.label) }.count
+}
+
+/// The chip strip above the prompt box. Inside a conversation the transcript scroll area is a
+/// sibling of the composer controls too, so require direct static-text children (chips) only.
+func attachmentArea(_ s: Screen) -> AX? {
+  s.controls.first { area in
+    guard area.role == "AXScrollArea" else { return false }
+    let kids = area.children
+    return !kids.contains { $0.role == "AXTextArea" || $0.role == "AXGroup" }
+      && kids.contains { isFileChipLabel($0) }
+  }
+}
+
+/// One node per chip: code/text files also carry an icon node ("<>") with the same help text.
+func isFileChipLabel(_ node: AX) -> Bool {
+  guard node.role == "AXStaticText" else { return false }
+  let help = ((ax(node, "AXHelp") as? String) ?? "").trimmingCharacters(in: .whitespaces)
+  return !help.isEmpty && node.text.trimmingCharacters(in: .whitespaces) == help
+}
+
+func attachedFileNames(_ s: Screen) -> [String] {
+  (attachmentArea(s)?.children ?? []).filter(isFileChipLabel).map { $0.text }
+}
+
+func axFrame(_ e: AX) -> CGRect? {
+  guard let pv = ax(e, "AXPosition"), let sv = ax(e, "AXSize") else { return nil }
+  var p = CGPoint.zero
+  var z = CGSize.zero
+  guard AXValueGetValue(pv as! AXValue, .cgPoint, &p), AXValueGetValue(sv as! AXValue, .cgSize, &z)
+  else { return nil }
+  return CGRect(origin: p, size: z)
+}
+
+func axPid(_ app: AX) -> pid_t? {
+  var pid: pid_t = 0
+  return AXUIElementGetPid(app, &pid) == .success ? pid : nil
+}
+
+/// Runs `body` with Gemini as the active app, then restores the previously active app and pointer.
+func withGeminiActive<T>(_ app: AX, _ body: () throws -> T) throws -> T {
+  let pid = try need(axPid(app), "open_gemini")
+  let gemini = try need(NSRunningApplication(processIdentifier: pid), "open_gemini")
+  let previous = onMain { NSWorkspace.shared.frontmostApplication }
+  let pointer = CGEvent(source: nil)?.location
+  defer {
+    if let pointer {
+      CGEvent(
+        mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pointer,
+        mouseButton: .left)?.post(tap: .cghidEventTap)
+    }
+    if let previous, previous.processIdentifier != pid {
+      _ = onMain { previous.activate() }
+    }
+  }
+  if previous?.processIdentifier != pid {
+    _ = onMain { gemini.activate() }
+    _ = try? until(1.0, "activate_failed") { () -> Bool? in
+      gemini.isActive ? true : nil
+    }
+    nap(0.15)
+  }
+  return try body()
+}
+
+func postKey(_ pid: pid_t, _ code: CGKeyCode, flags: CGEventFlags = []) {
+  for down in [true, false] {
+    guard let ev = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+    ev.flags = flags
+    ev.postToPid(pid)
+    nap(0.04)
+  }
+}
+
+/// Uploads local files by pasting file URLs into the composer, then restores the user's pasteboard.
+func attachFiles(_ app: AX, _ s: Screen, _ paths: [String]) throws {
+  guard !paths.isEmpty else { return }
+  for p in paths {
+    try require(FileManager.default.isReadableFile(atPath: p), "attachment_missing")
+  }
+  let pid = try need(axPid(app), "open_gemini")
+  let before = attachedFileNames(s).count
+  let pb = NSPasteboard.general
+  let snapshot = PasteboardSnapshot.capture(pb)
+  var writtenCount: Int?
+  defer {
+    if let writtenCount {
+      _ = snapshot.restore(ifChangeCountEquals: writtenCount, to: pb)
+    }
+  }
+  writtenCount = onMain { () -> Int in
+    pb.clearContents()
+    pb.writeObjects(paths.map { URL(fileURLWithPath: $0) as NSURL })
+    return pb.changeCount
+  }
+  try require(canDrive(app), "user_interacting")
+  try withGeminiActive(app) {
+    AXUIElementSetAttributeValue(s.box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    nap(0.15)
+    postKey(pid, 9, flags: .maskCommand)  // ⌘V
+    let _: Bool = try until(8, "attachment_not_applied") { () -> Bool? in
+      guard let live = try? Screen(app), live.current == s.current else { return nil }
+      return attachedFileNames(live).count >= before + paths.count ? true : nil
+    }
+  }
+  // Uploads finish asynchronously; wait until every chip is present and named.
+  let names = Set(paths.map { URL(fileURLWithPath: $0).lastPathComponent })
+  let _: Bool = try until(30, "attachment_not_applied") { () -> Bool? in
+    guard let live = try? Screen(app) else { return nil }
+    return names.isSubset(of: Set(attachedFileNames(live))) ? true : nil
+  }
+  if let live = try? Screen(app), !live.box.text.isEmpty {
+    AXUIElementSetAttributeValue(live.box, "AXValue" as CFString, "" as CFString)
+    nap(0.2)
+  }
+}
+
+/// Removes every uploaded-file chip by hovering it to reveal its "Remove attachment" button.
+@discardableResult
+func removeFileChips(_ app: AX, limit: Int = 12) -> Int {
+  guard let first = try? Screen(app), !attachedFileNames(first).isEmpty else { return 0 }
+  var removed = 0
+  _ = try? withGeminiActive(app) { () -> Void in
+    for _ in 0..<limit {
+      guard let live = try? Screen(app), let area = attachmentArea(live),
+        let chip = area.children.first(where: isFileChipLabel),
+        let frame = axFrame(chip)
+      else { return }
+      let before = attachedFileNames(live).count
+      CGEvent(
+        mouseEventSource: nil, mouseType: .mouseMoved,
+        mouseCursorPosition: CGPoint(x: frame.midX, y: frame.midY), mouseButton: .left)?
+        .post(tap: .cghidEventTap)
+      guard
+        let remove = try? until(1.5, "attachment_remove_unavailable", { () -> AX? in
+          area.children.first { $0.role == "AXButton" && isRemoveSelectionLabel($0.label) }
+        })
+      else { return }
+      remove.press(0.35)
+      guard
+        (try? until(3, "attachment_remove_failed", { () -> Bool? in
+          guard let after = try? Screen(app) else { return nil }
+          return attachedFileNames(after).count < before ? true : nil
+        })) != nil
+      else { return }
+      removed += 1
+    }
+  }
+  return removed
+}
+
+/// Attaches the request's files to the live composer; on failure removes any partial chips.
+func attachTurnFiles(_ app: AX, _ r: Request) throws {
+  let files = r.attachments ?? []
+  guard !files.isEmpty else { return }
+  let live = try Screen(app)
+  try live.idle()
+  try require(attachedFileNames(live).isEmpty, "existing_attachment")
+  do {
+    try attachFiles(app, live, files)
+  } catch {
+    removeFileChips(app)
+    throw error
+  }
+}
+
 func hasFolder(_ s: Screen, _ path: String) -> Bool {
   let name = URL(fileURLWithPath: path).lastPathComponent
   return containsSelection(s) && s.controls.contains { $0.role == "AXButton" && $0.label == name }
@@ -702,11 +879,29 @@ func select(_ app: AX, _ target: String, from s: Screen, leavingRunning: Bool = 
   throw Problem("switch_failed")
 }
 func latest(_ s: Screen) -> [AX] { s.rows.suffix(8).flatMap { $0.walk(12) } }
+/// A user turn sent with uploaded files renders as a button (label = prompt, help = file names)
+/// instead of a heading.
+func isAttachmentPromptNode(_ node: AX) -> Bool {
+  guard node.role == "AXButton", node.id.isEmpty, !node.label.isEmpty else { return false }
+  return looksLikeFileList((ax(node, "AXHelp") as? String) ?? "")
+}
+/// "a.txt, b.md, " → true; "Shows citation sources" → false.
+func looksLikeFileList(_ help: String) -> Bool {
+  let items = help.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    .filter { !$0.isEmpty }
+  guard !items.isEmpty else { return false }
+  return items.allSatisfy {
+    $0.range(of: #"^[^/\n]+\.[A-Za-z0-9]{1,10}$"#, options: .regularExpression) != nil
+  }
+}
+func isUserPromptNode(_ node: AX) -> Bool {
+  (node.role == "AXHeading" && !node.id.contains("code-widget")) || isAttachmentPromptNode(node)
+}
 func matchesPrompt(_ nodes: [AX], _ prompt: String) -> Bool {
   let v = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-  return nodes.contains {
-    $0.role == "AXHeading"
-      && [$0.label, $0.text].contains(where: {
+  return nodes.contains { node in
+    (node.role == "AXHeading" || isAttachmentPromptNode(node))
+      && [node.label, node.text].contains(where: {
         $0.trimmingCharacters(in: .whitespacesAndNewlines) == v
       })
   }
@@ -761,7 +956,9 @@ func isPromptBoundaryRow(_ nodes: [AnswerNode]) -> Bool {
 
 private func isFollowingPromptRow(_ row: [AX]) -> Bool {
   let nodes = row.map { AnswerNode(role: $0.role, id: $0.id, label: $0.label, text: $0.text) }
-  return isPromptBoundaryRow(nodes)
+  if isPromptBoundaryRow(nodes) { return true }
+  return !nodes.contains(where: { isResponseCopyButton(id: $0.id, label: $0.label) })
+    && row.contains(where: isAttachmentPromptNode)
 }
 
 private func onMain<T>(_ work: () -> T) -> T {
@@ -976,7 +1173,7 @@ func dispatchTurn(
   s = try ensureIdleScreen(app, s, recentWorkerPrompts: recentWorkerPrompts)
   let existing: Set<String> = dest == "new" ? s.visibleConversationIDs() : []
   if dest == "new" {
-    try require(!containsSelection(s), "existing_attachment")
+    try require(!containsSelection(s) && attachedFileNames(s).isEmpty, "existing_attachment")
     if s.mode != mode {
       let id = mode == "chat" ? "chat-input-mode-ask" : "chat-input-mode-assign"
       try need(
@@ -1000,6 +1197,7 @@ func dispatchTurn(
       try live.idle()
       try attach(app, live, folder)
     }
+    try attachTurnFiles(app, r)
   } else {
     let p = try need(r.previous, "missing_parent")
     let prior = try until(5, "parent_not_visible") { () -> Screen? in
@@ -1008,9 +1206,10 @@ func dispatchTurn(
       return current
     }
     let last = prior.rows.reversed().first {
-      $0.walk(6).contains { $0.role == "AXHeading" && !$0.id.contains("code-widget") }
+      $0.walk(6).contains(where: isUserPromptNode)
     }
     try require(last.map { matchesPrompt($0.walk(6), p) } == true, "conversation_modified")
+    try attachTurnFiles(app, r)
   }
   func validate(_ screen: Screen) throws {
     try require(screen.current == dest && (dest != "new" || screen.mode == mode), "context_changed")
@@ -1018,10 +1217,20 @@ func dispatchTurn(
     let currentModel = modelName(currentLabel, extraModels: extraModels)
     try require(
       currentModel == model || currentLabel.lowercased().contains(model), "model_changed")
+    let files = r.attachments ?? []
     if let f = r.folder {
       try require(hasFolder(screen, f), "folder_changed")
-    } else {
+    } else if files.isEmpty {
       try require(!containsSelection(screen), "unexpected_attachment")
+    }
+    let names = attachedFileNames(screen)
+    if files.isEmpty {
+      try require(names.isEmpty, "unexpected_attachment")
+    } else {
+      try require(
+        Set(files.map { URL(fileURLWithPath: $0).lastPathComponent }) == Set(names)
+          && names.count == files.count,
+        "attachments_changed")
     }
     try require(!canceled(r), "canceled_before_send")
   }
@@ -1034,7 +1243,8 @@ func dispatchTurn(
   defer {
     if wrotePrompt && !didPressSend {
       clearExactWorkerDraft(
-        app, expectedPrompt: prompt, removeAttachment: dest == "new" && r.folder != nil)
+        app, expectedPrompt: prompt,
+        removeAttachment: (dest == "new" && r.folder != nil) || !(r.attachments ?? []).isEmpty)
     }
   }
   try require(
@@ -1049,8 +1259,15 @@ func dispatchTurn(
     return screen
   }
   try validate(ready)
-  let send = try need(ready.button("send_button"), "send_missing")
-  try require(ax(send, "AXEnabled") as? Bool == true && ready.box.text == prompt, "send_not_ready")
+  // With uploaded files, Gemini keeps Send disabled until every upload has finished.
+  let uploadWait: Double = (r.attachments ?? []).isEmpty ? 0.5 : 60
+  let send: AX = try until(uploadWait, "send_not_ready") { () -> AX? in
+    guard let live = try? Screen(app), live.box.text == prompt,
+      let button = live.button("send_button"), ax(button, "AXEnabled") as? Bool == true
+    else { return nil }
+    return button
+  }
+  try require(ready.box.text == prompt || (try? Screen(app))?.box.text == prompt, "send_not_ready")
   try require(canDrive(app), "user_interacting")
   try sending()
   didPressSend = true
@@ -1173,18 +1390,28 @@ func clearExactWorkerDraft(
       return true
     }) ?? false
   guard cleared else { return false }
-  if removeAttachment, let cur = try? Screen(app), containsSelection(cur),
-    let remove = cur.controls.first(where: { isRemoveSelectionLabel($0.label) })
-  {
+  if removeAttachment {
+    removeAllSelections(app)
+  }
+  return true
+}
+
+/// Removes every attachment chip (folder or files) from the composer, one at a time.
+func removeAllSelections(_ app: AX, limit: Int = 12) {
+  removeFileChips(app)
+  for _ in 0..<limit {
+    guard let cur = try? Screen(app), containsSelection(cur),
+      let remove = cur.controls.first(where: { isRemoveSelectionLabel($0.label) })
+    else { return }
+    let before = removeSelectionCount(cur)
     remove.press(0.35)
     _ = try? until(3, "attachment_remove_failed") {
-      guard let clean = try? Screen(app), !containsSelection(clean) else {
+      guard let clean = try? Screen(app), removeSelectionCount(clean) < before else {
         return nil as Bool?
       }
       return true
     }
   }
-  return true
 }
 
 @discardableResult
@@ -1278,6 +1505,12 @@ func clearComposer(_ app: AX) throws -> ClearReport {
       return afterCount < beforeCount ? live : nil
     }
     report.removedAttachments += 1
+  }
+  let fileChips = attachedFileNames(s).count
+  if fileChips > 0 {
+    report.removedAttachments += removeFileChips(app)
+    s = try Screen(app)
+    try require(attachedFileNames(s).isEmpty, "attachment_remove_failed")
   }
   try s.idle(leavingRunning: s.button("stop_button") != nil)
   return report

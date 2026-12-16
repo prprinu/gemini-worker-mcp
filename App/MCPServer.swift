@@ -308,6 +308,14 @@ final class MCPServer {
     return s
   }
 
+  private func optStringArray(_ args: [String: Any], _ key: String) throws -> [String]? {
+    guard let val = args[key], !(val is NSNull) else { return nil }
+    guard let arr = val as? [Any], arr.allSatisfy({ $0 is String }) else {
+      throw Problem("Invalid string array parameter: \(key)")
+    }
+    return arr as? [String]
+  }
+
   private func reqString(_ args: [String: Any], _ key: String) throws -> String {
     guard let val = args[key] as? String else {
       throw Problem("Missing or invalid string parameter: \(key)")
@@ -360,9 +368,10 @@ final class MCPServer {
       let timeout = try optInt(args, "timeout", default: 600)
       let requestID = try optString(args, "request_id")
       let project = try optString(args, "project")
+      let attachments = try optStringArray(args, "attachments")
       let req = try client.plan(
         prompt: prompt, mode: mode, model: model, thinking: thinking, folder: folder,
-        timeout: timeout, project: project)
+        timeout: timeout, project: project, attachments: attachments)
       return try client.enqueue(request: req, requestID: requestID)
 
     case "followup":
@@ -370,8 +379,10 @@ final class MCPServer {
       let prompt = try reqString(args, "prompt")
       let timeout = try optInt(args, "timeout", default: 600)
       let requestID = try optString(args, "request_id")
+      let attachments = try optStringArray(args, "attachments")
       return try client.followup(
-        jobID: jobID, prompt: prompt, timeout: timeout, requestID: requestID)
+        jobID: jobID, prompt: prompt, timeout: timeout, requestID: requestID,
+        attachments: attachments)
 
     case "status":
       let jobID = try reqString(args, "job_id")
@@ -446,6 +457,15 @@ final class MCPServer {
     ]
   }
 
+  static let attachmentsSchema: [String: Any] = [
+    "type": "array",
+    "items": ["type": "string"],
+    "maxItems": 10,
+    "description":
+      "Optional local files to upload with this turn (absolute or ~/ paths, regular readable files, "
+      + "max 10, each ≤ 100 MB). Works in chat mode, including accounts without Gemini Tasks.",
+  ]
+
   static let toolDefinitions: [[String: Any]] = [
     [
       "name": "health_check",
@@ -492,6 +512,7 @@ final class MCPServer {
           "timeout": ["type": "integer", "default": 600],
           "request_id": ["type": "string"],
           "project": ["type": "string"],
+          "attachments": attachmentsSchema,
         ],
         "required": ["prompt"],
       ],
@@ -513,6 +534,7 @@ final class MCPServer {
           "prompt": ["type": "string"],
           "timeout": ["type": "integer", "default": 600],
           "request_id": ["type": "string"],
+          "attachments": attachmentsSchema,
         ],
         "required": ["job_id", "prompt"],
       ],
