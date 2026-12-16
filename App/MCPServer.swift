@@ -470,10 +470,12 @@ final class MCPServer {
 
   static let composerToolSchema: [String: Any] = [
     "type": "string",
-    "enum": ["remote_browser", "canvas", "guided_learning"],
+    "enum": ["remote_browser", "deep_research", "canvas", "guided_learning"],
     "description":
       "Optional Gemini composer tool for this turn (chat mode). remote_browser lets Gemini browse "
-      + "the web in a cloud browser (no model picker; may stop to ask the user to take control); "
+      + "the web in a cloud browser (no model picker; may stop to ask the user to take control; "
+      + "local folders are not supported); deep_research needs model=carbon "
+      + "and first replies with a research plan — follow up (e.g. \"Start research\") to run it; "
       + "canvas opens a document/code canvas; guided_learning tutors step by step.",
   ]
 

@@ -29,7 +29,8 @@ final class GeminiWorkerTests: XCTestCase {
     XCTAssertNil(try WorkerClient.resolveTool("  "))
     XCTAssertEqual(try WorkerClient.resolveTool("Remote browser"), "remote_browser")
     XCTAssertEqual(try WorkerClient.resolveTool("guided-learning"), "guided_learning")
-    XCTAssertThrowsError(try WorkerClient.resolveTool("deep_research"))
+    XCTAssertEqual(try WorkerClient.resolveTool("Deep research"), "deep_research")
+    XCTAssertThrowsError(try WorkerClient.resolveTool("images"))
     XCTAssertThrowsError(try WorkerClient.resolveTool("canvas", mode: "task"))
   }
 

@@ -28,8 +28,8 @@ public func runGeminiWorkerMain() -> Never {
                                                    Optional opt-in hardened remote HTTP MCP (off by default)
         GeminiWorker health                        Check worker health, queue and usage
         GeminiWorker doctor [--ax]                 Run diagnostics (optional redacted AX tree)
-        GeminiWorker submit [--mode chat|task] [--model ...] [--project DIR] [--attach FILE]... [--tool remote_browser|canvas|guided_learning] [--prompt TEXT]
-        GeminiWorker followup <job_id> [--attach FILE]... [--tool remote_browser|canvas|guided_learning] [--prompt TEXT]
+        GeminiWorker submit [--mode chat|task] [--model ...] [--project DIR] [--attach FILE]... [--tool remote_browser|deep_research|canvas|guided_learning] [--prompt TEXT]
+        GeminiWorker followup <job_id> [--attach FILE]... [--tool remote_browser|deep_research|canvas|guided_learning] [--prompt TEXT]
         GeminiWorker status <job_id>
         GeminiWorker result <job_id> [--wait N]
         GeminiWorker watch [job_ids...] [--all-active] [--poll SEC] [--max-wait SEC] [--idle-alert SEC]

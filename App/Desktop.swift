@@ -632,6 +632,8 @@ let geminiToolMenuPaths: [String: [String]] = [
   "remote_browser": ["Remote browser"],
   "canvas": ["Canvas"],
   "guided_learning": ["More tools", "Guided learning"],
+  // Only listed under More tools while Carbon is selected.
+  "deep_research": ["More tools", "Deep research"],
 ]
 
 func isRemoveToolLabel(_ label: String) -> Bool {
@@ -660,11 +662,16 @@ func openMenus(_ app: AX) -> [AX] {
   return live.controls.filter { $0.role == "AXMenu" }
 }
 
-func selectTool(_ app: AX, _ slug: String) throws {
+/// Returns false when the conversation already had this tool selected (e.g. a sticky Canvas chip).
+@discardableResult
+func selectTool(_ app: AX, _ slug: String) throws -> Bool {
   let path = try need(geminiToolMenuPaths[slug], "tool_unknown")
   let live = try Screen(app)
   try live.idle()
-  try require(toolChipName(live) == nil, "existing_tool")
+  if let chip = toolChipName(live) {
+    try require(chip.caseInsensitiveCompare(path.last ?? "") == .orderedSame, "existing_tool")
+    return false
+  }
   let btn = try need(attachMenuButton(live), "attach_button_missing")
   btn.press(0.35)
   var menu: AX = try until(3, "tool_menu_missing") { openMenus(app).first }
@@ -690,6 +697,7 @@ func selectTool(_ app: AX, _ slug: String) throws {
     }
     return true
   }
+  return true
 }
 
 func removeToolChip(_ app: AX) {
@@ -1315,7 +1323,7 @@ func dispatchTurn(
     }
     if let tool = r.tool {
       toolPending = true
-      try selectTool(app, tool)
+      toolPending = try selectTool(app, tool)
     }
     try attachTurnFiles(app, r)
   } else {
@@ -1331,7 +1339,7 @@ func dispatchTurn(
     try require(last.map { matchesPrompt($0.walk(6), p) } == true, "conversation_modified")
     if let tool = r.tool {
       toolPending = true
-      try selectTool(app, tool)
+      toolPending = try selectTool(app, tool)
     }
     try attachTurnFiles(app, r)
   }
@@ -1345,7 +1353,11 @@ func dispatchTurn(
         currentModel == model || currentLabel.lowercased().contains(model)
           || (r.tool != nil && dest != "new"), "model_changed")
     }
-    try require((toolChipName(screen) != nil) == (r.tool != nil), "tool_changed")
+    if r.tool != nil {
+      try require(toolChipName(screen) != nil, "tool_changed")
+    } else if dest == "new" {
+      try require(toolChipName(screen) == nil, "unexpected_tool")
+    }
     let files = r.attachments ?? []
     if let f = r.folder {
       try require(hasFolder(screen, f), "folder_changed")

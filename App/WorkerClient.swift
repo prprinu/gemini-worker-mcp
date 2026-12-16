@@ -390,7 +390,8 @@ struct WorkerClient {
     else {
       throw Problem("Invalid settings.json")
     }
-    let resolvedModel = normalizeModelSlug(model ?? defaultModel)
+    let resolvedModel = normalizeModelSlug(
+      model ?? (resolvedTool == "deep_research" ? "carbon" : defaultModel))
     let validSet = allowedModels(config: config)
     guard validSet.contains(resolvedModel), !(mode == "task" && resolvedModel == "auto") else {
       throw Problem(
@@ -404,7 +405,12 @@ struct WorkerClient {
 
     if mode == "chat" {
       if folder != nil || project != nil {
+        // Remote browser shows a Folders picker, but choosing a folder through Accessibility
+        // leaves Gemini's composer disabled (verified 2026-12), so it is not offered here.
         throw Problem("Use mode=task to attach a local folder.")
+      }
+      if resolvedTool == "deep_research" && resolvedModel != "carbon" {
+        throw Problem("Deep research is only offered with model=carbon.")
       }
       let defaultThinking = defaults["thinking"] as? String
       resolvedThinking =
@@ -448,7 +454,7 @@ struct WorkerClient {
     return req
   }
 
-  static let validTools = ["remote_browser", "canvas", "guided_learning"]
+  static let validTools = ["remote_browser", "deep_research", "canvas", "guided_learning"]
 
   static func resolveTool(_ tool: String?, mode: String = "chat") throws -> String? {
     guard let raw = tool?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
