@@ -459,7 +459,10 @@ struct Screen {
   func button(_ id: String) -> AX? { controls.first { $0.id == id } }
   var selector: AX? { button("tab_stop_model_selector") }
   var mode: String? {
-    let btn = button("chat-input-mode-toggle")?.children.first { $0.selected }
+    // Some accounts (e.g. Google Workspace without Gemini Tasks) render a chat-only composer
+    // with no Chat/Tasks toggle at all; that composer can only ever be in chat mode.
+    guard let toggle = button("chat-input-mode-toggle") else { return "chat" }
+    let btn = toggle.children.first { $0.selected }
     switch btn?.id {
     case "chat-input-mode-ask": return "chat"
     case "chat-input-mode-assign": return "task"
@@ -531,8 +534,24 @@ func levelName(_ s: String) -> String? {
   return nil
 }
 func choices(_ btn: AX) -> [AX] {
-  btn.children.filter { $0.role == "AXPopover" }.flatMap { $0.children }.flatMap { $0.children }
-    .filter { $0.role == "AXButton" }
+  let buttons = { (popovers: [AX]) -> [AX] in
+    popovers.flatMap { $0.children }.flatMap { $0.children }.filter { $0.role == "AXButton" }
+  }
+  let own = buttons(btn.children.filter { $0.role == "AXPopover" })
+  if !own.isEmpty { return own }
+  // Newer Gemini builds attach the picker popover to the composer, as a sibling of the button.
+  guard let parent = ax(btn, "AXParent") else { return [] }
+  return buttons((parent as! AX).children.filter { $0.role == "AXPopover" })
+}
+/// True when the model picker label already names the requested thinking level
+/// (e.g. "Carbon High"), so the thinking submenu does not need to be opened.
+func selectorShowsLevel(_ label: String, _ level: String) -> Bool {
+  let head = label.split(whereSeparator: { $0 == "," || $0 == "，" }).first.map(String.init) ?? label
+  let words = head.split(whereSeparator: { $0 == " " || $0 == "·" || $0 == "-" })
+    .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+    .filter { !$0.isEmpty }
+  guard words.count >= 2, let last = words.last else { return false }
+  return levelName(last) == level
 }
 func selectModel(_ s: Screen, _ model: String, _ level: String?, extraModels: [String] = []) throws {
   let selector = try need(s.selector, "model_picker_missing")
@@ -561,7 +580,7 @@ func selectModel(_ s: Screen, _ model: String, _ level: String?, extraModels: [S
         && selector.children.isEmpty ? true : nil
     }
   }
-  if let level {
+  if let level, !selectorShowsLevel(selector.label, level) {
     for pass in 0...1 {
       let options = try models()
       guard
@@ -570,9 +589,13 @@ func selectModel(_ s: Screen, _ model: String, _ level: String?, extraModels: [S
         options.first { $0.selected }?.press()
         throw Problem("thinking_unavailable")
       }
+      if let shown = ax(sub, "AXValue") as? String, levelName(shown) == level {
+        options.first { $0.selected }?.press()
+        return
+      }
       sub.press()
       let levels: [AX] = try until(2, "thinking_menu_missing") {
-        let c = choices(sub)
+        let c = choices(sub).filter { levelName($0.label) != nil }
         return c.isEmpty ? nil : c
       }
       guard let option = levels.first(where: { levelName($0.label) == level }) else {
