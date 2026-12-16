@@ -711,7 +711,7 @@ func removeToolChip(_ app: AX) {
   }
 }
 
-/// When the user closed Gemini's main window, reopen it through File → Open App (no activation).
+/// When the user closed Gemini's main window, reopen it through File → Open App.
 @discardableResult
 func reopenMainWindowIfClosed(_ app: AX) -> Bool {
   guard geminiMainWindows(app).isEmpty,
@@ -720,9 +720,13 @@ func reopenMainWindowIfClosed(_ app: AX) -> Bool {
   for top in bar.children {
     for item in top.walk(3, limit: 120) where item.role == "AXMenuItem" {
       if ["Open App", "打开应用", "打開應用程式"].contains(ax(item, "AXTitle") as? String ?? "") {
-        item.press()
-        return (try? until(4, "window_not_reopened") { () -> Bool? in
-          geminiMainWindows(app).isEmpty ? nil : true
+        // The menu command is ignored while Gemini is in the background: activate it briefly
+        // and give focus back to the previous app afterwards.
+        return (try? withGeminiActive(app) { () -> Bool in
+          item.press()
+          return (try? until(4, "window_not_reopened") { () -> Bool? in
+            geminiMainWindows(app).isEmpty ? nil : true
+          }) ?? false
         }) ?? false
       }
     }
